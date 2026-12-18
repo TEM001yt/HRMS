@@ -11,9 +11,8 @@ Dark charcoal + gold React application for a restaurant HR and payroll workflow.
 - Payroll preview using calendar days in the selected month
 - Payroll history: enter and edit actual past payroll figures without recalculating the current preview
 - Multi-sheet Excel export: employee master, attendance, leave, advances, recoveries, past payroll history and payroll preview
-- Local browser persistence and offline change queue
 - PWA manifest and service worker shell caching
-- Supabase authentication hook and PostgreSQL schema
+- Convex Auth and branch-scoped Convex HR data
 
 ## Run the application
 Requirements: Node.js 20+ and npm.
@@ -21,27 +20,23 @@ Requirements: Node.js 20+ and npm.
 1. Extract the ZIP.
 2. Open terminal in the project directory.
 3. Run `npm install`.
-4. Copy `.env.example` to `.env`.
-5. To use local preview only, leave Supabase values blank.
-6. Run `npm run dev`.
-7. Open the local URL shown by Vite.
+4. Run `npm run dev:convex` and follow the prompts to connect a Convex development deployment. The CLI writes its settings to the ignored `.env.local` file.
+5. In a second terminal, run `npm run dev`.
+6. Open the local URL shown by Vite.
 
 Run the automated workflow tests with `npm test` and verify a production build with `npm run build`.
-
 The Excel export uses the official SheetJS 0.20.3 package from SheetJS's CDN because the npm registry's `xlsx` package is outdated and affected by reported advisories.
 
-## Enable cloud login and database
-1. Create a Supabase project.
-2. Run `supabase/schema.sql` in the Supabase SQL Editor.
-3. Add your Supabase URL and anon key to `.env`.
-4. Create a branch row, then create an authentication user and a matching profile with that branch ID.
-5. Assign any existing employee rows to the same branch ID before signing in. New employee records receive the signed-in profile's branch ID.
+## Convex accounts and branches
+Convex Auth uses username/password accounts; the sign-up form accepts an email address as the username. New accounts do not receive HR access automatically. Verify a person's identity outside the app, then create a branch document and an `hrProfiles` document in the Convex dashboard:
+- `branches`: `branch_code`, `name`, `timezone` (for example `Asia/Kolkata`), and `is_active: true`
+- `hrProfiles`: `authUserId` (the account's document ID from `users`), `full_name`, `role`, `branch_id` (the branch document ID), and `is_active: true`
 
-The schema installs branch-scoped RLS policies. If you already ran an earlier version of the schema, run the updated script again before signing in. Owners, admins, and HR can access their branch's HR and payroll records. Managers can access the employee directory, attendance, and leave, but not salary, advances, or payroll. The employee role is denied HR data until self-service is explicitly linked to an employee record. The app loads branch records after login and only syncs queued writes belonging to that authenticated user. Never expose the Supabase service-role key in the frontend.
+Create the first owner profile manually in the dashboard. Additional users can sign up and must also be assigned a branch and role manually in the dashboard; in-app account provisioning is not implemented. Unassigned, inactive, or employee-role accounts cannot access HR data. Owners, admins, and HR can access branch HR/payroll records; managers can access employees without salary, attendance, and leave.
 
-The cloud app needs an internet connection to load branch records after a page reload. Changes made while offline during an active session are queued per user and checked against RLS when synced; they are not an encrypted offline database.
+The app now reads and writes HR data through Convex. It does not import Supabase or browser-local records automatically. Supabase data is left untouched; export and reconcile it before any deliberate migration. Supabase passwords cannot be transferred to Convex Auth, so users must create new accounts.
 
-Local Preview data is not automatically copied to Supabase. Export or otherwise back up existing local records before switching accounts to cloud mode; migrate them into the correct branch deliberately.
+Convex data requires an internet connection; offline writes are not queued. Set `VITE_CONVEX_URL` in the hosting environment for a deployed frontend. Do not use real employee records until roles, branch access, payroll rules, backups, and account provisioning have been validated.
 
 ## Payroll rule
 Daily rate = monthly gross salary / actual calendar days in selected month.
@@ -57,16 +52,16 @@ The current payroll preview derives unpaid days from morning and evening attenda
 
 ## Important limitations before production
 This is a substantial runnable starter, not a certified production payroll product or a deployed service. Before using real employee records, complete:
-- Account provisioning and verification of branch-scoped RLS permissions
-- Server-side validated writes and payroll generation
-- Attendance/leave conflict handling and manager approval
+- In-app account/branch provisioning and verified email or MFA; account-to-profile assignment is currently manual and usernames are not email-verified
+- Pagination for branches exceeding the current 1,000-row workspace limit
+- Attendance/leave conflict handling and a complete manager approval workflow
 - Salary history and mid-month proration
 - Indian statutory payroll rules as applicable (PF, ESI, Professional Tax, TDS etc.)
-- Payroll approval, locking, correction workflow and audit enforcement
+- Server-side payroll generation, approval, locking, correction workflow and audit enforcement
 - Payment register and reconciliation
 - PDF payslips
 - Automated server-side Excel file storage/synchronisation
-- Offline sync conflict resolution and reliable retry/idempotency
+- Deliberate Supabase data export/import with reconciliation (existing data is not migrated)
 - Backup, monitoring, security review and deployment
 
-Local preview data is stored in the browser and is not shared between devices. Cloud records are shared through authenticated Supabase access and branch-scoped RLS. Service worker caching only caches the application shell; it does not make all employee records available offline automatically.
+HR data is shared through authenticated Convex functions that enforce role and branch checks. The service worker only caches the application shell; it does not make employee records available offline.

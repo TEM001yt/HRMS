@@ -5,19 +5,24 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
+    "dev:convex": "convex dev",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node --test"
+    "test": "node --test && vitest run --config vitest.config.js"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.49.1",
+    "@convex-dev/auth": "^2.1.0",
+    "convex": "^1.52.0",
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
+    "@edge-runtime/vm": "^5.0.0",
     "@vitejs/plugin-react": "^4.3.4",
-    "vite": "^6.0.5"
+    "convex-test": "^0.0.76",
+    "vite": "^6.0.5",
+    "vitest": "^4.1.12"
   }
 }

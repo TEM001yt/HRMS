@@ -1,13 +1,18 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { useMutation, useQuery, useConvexAuth } from "convex/react";
+import { useAuthActions } from "@convex-dev/auth/react";
+import {
+  useSignInWithUsernamePassword,
+  useSignUpWithUsernamePassword
+} from "@convex-dev/auth/methods/username-password/react";
+import { api } from "../convex/_generated/api";
 import {
   LayoutDashboard, Users, CalendarCheck, Wallet, CalendarDays, FileSpreadsheet,
   Settings, Search, Bell, Download, Plus, Clock3, Menu, X, ChevronDown,
   CheckCircle2, AlertCircle, LogOut, RefreshCw, Cloud, WifiOff, Trash2,
   Pencil, Save, UserPlus, ClipboardList, FileText
 } from "lucide-react";
-import { supabase, cloudEnabled } from "./supabase";
-import { createId, readLocal, writeLocal, queueOffline, getQueue } from "./storage";
-import { fetchAllRows, mergePendingChanges, permittedSyncTables, syncPendingChanges } from "./cloudSync";
+import { createId } from "./storage";
 import { advanceLedgerForMonth, availableAdvanceBalance } from "./advances";
 import { calculatePayroll, unpaidDaysFromAttendance } from "./payroll";
 
@@ -27,16 +32,6 @@ const designations = [
   "HR Executive", "Accountant", "Security Guard", "Maintenance Technician",
   "Delivery Executive"
 ];
-const demo = {
-  employees: [
-    {id:"demo-1",employee_code:"EMP001",first_name:"Aarav",last_name:"Sharma",phone:"",email:"",department:"Kitchen",designation:"Head Chef",date_of_joining:"2024-01-15",status:"active",monthly_gross:32000},
-    {id:"demo-2",employee_code:"EMP002",first_name:"Priya",last_name:"Nair",phone:"",email:"",department:"Management",designation:"Restaurant Manager",date_of_joining:"2023-10-01",status:"active",monthly_gross:38000},
-    {id:"demo-3",employee_code:"EMP003",first_name:"Rahul",last_name:"Kumar",phone:"",email:"",department:"Service",designation:"Steward",date_of_joining:"2024-04-10",status:"active",monthly_gross:19000},
-    {id:"demo-4",employee_code:"EMP004",first_name:"Meera",last_name:"Das",phone:"",email:"",department:"Front Office",designation:"Cashier",date_of_joining:"2024-06-01",status:"active",monthly_gross:22000}
-  ],
-  attendance: [],
-  leaves: []
-};
 const today = () => new Date().toISOString().slice(0,10);
 const currentMonth = () => new Date().toISOString().slice(0,7);
 const previousMonth = () => {
@@ -48,12 +43,12 @@ const initials = e => `${e.first_name?.[0]||""}${e.last_name?.[0]||""}`.toUpperC
 
 export default function App() {
   const [page,setPage] = useState("Overview");
-  const [employees,setEmployees] = useState(() => cloudEnabled ? [] : readLocal("employees", demo.employees));
-  const [attendance,setAttendance] = useState(() => cloudEnabled ? [] : readLocal("attendance", demo.attendance));
-  const [leaves,setLeaves] = useState(() => cloudEnabled ? [] : readLocal("leaves", demo.leaves));
-  const [advances,setAdvances] = useState(() => cloudEnabled ? [] : readLocal("advances", []));
-  const [advanceRecoveries,setAdvanceRecoveries] = useState(() => cloudEnabled ? [] : readLocal("advanceRecoveries", []));
-  const [historicalPayroll,setHistoricalPayroll] = useState(() => cloudEnabled ? [] : readLocal("historicalPayroll", []));
+  const [employees,setEmployees] = useState([]);
+  const [attendance,setAttendance] = useState([]);
+  const [leaves,setLeaves] = useState([]);
+  const [advances,setAdvances] = useState([]);
+  const [advanceRecoveries,setAdvanceRecoveries] = useState([]);
+  const [historicalPayroll,setHistoricalPayroll] = useState([]);
   const [month,setMonth] = useState(currentMonth());
   const [historyMonthFilter,setHistoryMonthFilter] = useState("");
   const [recoveryDrafts,setRecoveryDrafts] = useState({});
@@ -65,16 +60,19 @@ export default function App() {
   const [notice,setNotice] = useState("");
   const [online,setOnline] = useState(navigator.onLine);
   const [busy,setBusy] = useState(false);
-  const [user,setUser] = useState(null);
-  const [cloudProfile,setCloudProfile] = useState(null);
-  const [branchName,setBranchName] = useState("");
-  const [cloudLoading,setCloudLoading] = useState(cloudEnabled);
-  const [cloudLoadError,setCloudLoadError] = useState("");
-  const [cloudLoadedUserId,setCloudLoadedUserId] = useState(null);
-  const [cloudReload,setCloudReload] = useState(0);
-  const [login,setLogin] = useState({email:"",password:""});
-  const [authReady,setAuthReady] = useState(!cloudEnabled);
   const [mobileNav,setMobileNav] = useState(false);
+  const {isLoading:authLoading,isAuthenticated} = useConvexAuth();
+  const {signOut:authSignOut} = useAuthActions();
+  const workspace = useQuery(api.hrms.getWorkspace,isAuthenticated?{}:"skip");
+  const saveEmployeeMutation = useMutation(api.hrms.saveEmployee);
+  const saveAttendanceBatchMutation = useMutation(api.hrms.saveAttendanceBatch);
+  const saveLeaveMutation = useMutation(api.hrms.saveLeave);
+  const updateLeaveStatusMutation = useMutation(api.hrms.updateLeaveStatus);
+  const saveAdvanceMutation = useMutation(api.hrms.saveAdvance);
+  const saveAdvanceRecoveriesMutation = useMutation(api.hrms.saveAdvanceRecoveries);
+  const savePayrollHistoryMutation = useMutation(api.hrms.savePayrollHistory);
+  const cloudProfile = workspace?.status==="ready"?workspace.profile:null;
+  const branchName = workspace?.status==="ready"?workspace.branchName:"";
 
   useEffect(() => {
     const on = () => setOnline(true), off = () => setOnline(false);
@@ -82,189 +80,20 @@ export default function App() {
     return () => {window.removeEventListener("online",on);window.removeEventListener("offline",off);};
   }, []);
   useEffect(() => {
-    if (cloudEnabled) return;
-    writeLocal("employees",employees); writeLocal("attendance",attendance); writeLocal("leaves",leaves);
-    writeLocal("advances",advances); writeLocal("advanceRecoveries",advanceRecoveries);
-    writeLocal("historicalPayroll",historicalPayroll);
-  }, [employees,attendance,leaves,advances,advanceRecoveries,historicalPayroll]);
-  useEffect(() => {
-    if (!cloudEnabled || !supabase) return;
-    let active = true;
-    supabase.auth.getSession().then(({data,error}) => {
-      if (!active) return;
-      if (error) setNotice(`Could not restore sign-in: ${error.message}`);
-      setUser(data?.session?.user||null);
-      setAuthReady(true);
-    }).catch(error => {
-      if (!active) return;
-      setNotice(`Could not restore sign-in: ${error.message}`);
-      setAuthReady(true);
-    });
-    const {data:{subscription}} = supabase.auth.onAuthStateChange((_event,session)=>setUser(session?.user||null));
-    return () => {active = false;subscription.unsubscribe();};
-  }, []);
-  useEffect(() => {
-    if (!cloudEnabled) return;
-    setPage("Overview");
-    setModal("");
-    setEditing(null);
-    setEditingHistory(null);
-    setNotice("");
-    setCloudProfile(null);
-    setBranchName("");
-    setCloudLoadError("");
-    setCloudLoadedUserId(null);
-  }, [user?.id]);
+    if (workspace?.status!=="ready") return;
+    setEmployees(workspace.employees);
+    setAttendance(workspace.attendance);
+    setLeaves(workspace.leaves);
+    setAdvances(workspace.advances);
+    setAdvanceRecoveries(workspace.advanceRecoveries);
+    setHistoricalPayroll(workspace.historicalPayroll);
+  }, [workspace]);
 
-  useEffect(() => {
-    if (!cloudEnabled || !supabase || !user) {
-      setCloudLoading(false);
-      setBusy(false);
-      return;
-    }
-    if (!online) {
-      if (cloudLoadedUserId === user.id) {
-        setCloudLoading(false);
-        return;
-      }
-      setCloudLoadError("Connect to the internet to load this account's branch data.");
-      setCloudLoading(false);
-      return;
-    }
-
-    let cancelled = false;
-    setCloudLoading(true);
-    setCloudLoadError("");
-    setBusy(true);
-    (async () => {
-      try {
-        const {data:profile,error:profileError} = await supabase
-          .from("profiles")
-          .select("id,full_name,role,branch_id,is_active")
-          .eq("id",user.id)
-          .maybeSingle();
-        if (profileError) throw new Error(`Could not load your profile: ${profileError.message}`);
-        if (!profile || !profile.is_active || !profile.branch_id) {
-          throw new Error("Your account needs an active profile with an assigned branch. Ask your administrator to configure it.");
-        }
-
-        const {data:branch,error:branchError} = await supabase
-          .from("branches")
-          .select("id,name")
-          .eq("id",profile.branch_id)
-          .maybeSingle();
-        if (branchError) throw new Error(`Could not load your branch: ${branchError.message}`);
-        if (!branch) throw new Error("Your assigned branch is unavailable. Ask your administrator to check its access settings.");
-
-        if (profile.role === "employee") {
-          if (cancelled) return;
-          setCloudProfile(profile);
-          setBranchName(branch.name);
-          setCloudLoadedUserId(user.id);
-          setCloudLoading(false);
-          return;
-        }
-
-        const allowedTables = permittedSyncTables(profile.role);
-        let syncError = "";
-        try {
-          await syncPendingChanges(supabase,user.id,allowedTables);
-        } catch (error) {
-          syncError = error.message;
-        }
-
-        const [employeeRows,attendanceRows,leaveRows,advanceRows,recoveryRows,historyRows] = await Promise.all([
-          fetchAllRows(supabase,profile.role==="manager"?"employee_directory":"employees"),
-          fetchAllRows(supabase,"attendance_records"),
-          fetchAllRows(supabase,"leave_records"),
-          profile.role==="manager"?Promise.resolve([]):fetchAllRows(supabase,"employee_advances"),
-          profile.role==="manager"?Promise.resolve([]):fetchAllRows(supabase,"advance_repayments"),
-          profile.role==="manager"?Promise.resolve([]):fetchAllRows(supabase,"payroll_history")
-        ]);
-        if (cancelled) return;
-
-        const pending = getQueue(user.id);
-        const permittedPending = pending.filter(change=>allowedTables.includes(change.table));
-        const snapshot = mergePendingChanges({
-          employees:employeeRows,
-          attendance:attendanceRows,
-          leaves:leaveRows,
-          advances:advanceRows,
-          advanceRecoveries:recoveryRows,
-          historicalPayroll:historyRows
-        },permittedPending);
-        setEmployees(snapshot.employees);
-        setAttendance(snapshot.attendance);
-        setLeaves(snapshot.leaves);
-        setAdvances(snapshot.advances);
-        setAdvanceRecoveries(snapshot.advanceRecoveries);
-        setHistoricalPayroll(snapshot.historicalPayroll);
-        setCloudProfile(profile);
-        setBranchName(branch.name);
-        setCloudLoadedUserId(user.id);
-        if (syncError) setNotice(`Cloud data loaded. Pending changes need attention: ${syncError}`);
-        else if (pending.length>permittedPending.length) setNotice("Some queued changes are unavailable to this account's role and were not synced.");
-        setCloudLoading(false);
-      } catch (error) {
-        if (cancelled) return;
-        setCloudLoadError(error.message);
-        setCloudLoading(false);
-      } finally {
-        if (!cancelled) setBusy(false);
-      }
-    })();
-    return () => {cancelled = true;};
-  },[user?.id,online,cloudReload]);
-
-  async function syncQueue() {
-    if (!cloudEnabled || !supabase || !user) return;
-    if (!online) {
-      setNotice("Connect to the internet before syncing queued changes.");
-      return;
-    }
-    setBusy(true);
-    try {
-      const allowedTables = permittedSyncTables(cloudProfile?.role);
-      const pending = getQueue(user.id);
-      const deferredCount = pending.filter(change=>!allowedTables.includes(change.table)).length;
-      const count = await syncPendingChanges(supabase,user.id,allowedTables);
-      if (count) setNotice(`${count} queued change${count===1?"":"s"} synchronised to the cloud.`);
-      else if (deferredCount) setNotice("Some queued changes are unavailable to this account's role and were not synced.");
-      else setNotice("There are no queued changes for this account.");
-      if (count) setCloudReload(value=>value+1);
-    } catch (error) {
-      setNotice(`Sync needs attention: ${error.message}`);
-    } finally {
-      setBusy(false);
-    }
-  }
-  async function signIn(e) {
-    e.preventDefault();
-    if (!supabase) {
-      setNotice("Cloud login is not configured.");
-      return;
-    }
-    setBusy(true);
-    try {
-      const {error} = await supabase.auth.signInWithPassword(login);
-      if (error) setNotice(error.message);
-    } catch (error) {
-      setNotice(`Could not sign in: ${error.message}`);
-    } finally {
-      setBusy(false);
-    }
-  }
   async function signOut() {
-    if (!supabase) return;
     try {
-      const {error} = await supabase.auth.signOut();
-      if (error) {
-        setNotice(`Could not sign out: ${error.message}`);
-        return;
-      }
-      setUser(null);
+      await authSignOut();
     } catch (error) {
-      setNotice(`Could not sign out: ${error.message}`);
+      setNotice(`Could not sign out: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -298,45 +127,45 @@ export default function App() {
     .slice()
     .sort((a,b)=>b.payroll_month.localeCompare(a.payroll_month)||a.employee_name.localeCompare(b.employee_name)),
   [historicalPayroll,historyMonthFilter]);
-  const isManager = cloudEnabled && cloudProfile?.role === "manager";
+  const isManager = cloudProfile?.role === "manager";
   const visibleMenu = isManager ? menu.filter(([label])=>["Overview","Employees","Attendance","Leave"].includes(label)) : menu;
-  const queuedChangeCount = cloudEnabled && user ? getQueue(user.id).length : 0;
 
   async function persist(table, payload) {
-    if (!cloudEnabled) {
-      setNotice("Saved in this browser. Configure Supabase to share records across devices.");
-      return;
-    }
-    if (!supabase || !user) {
-      setNotice("Sign in before saving shared HR records.");
-      return;
-    }
-
-    const queueForRetry = error => {
-      const errorMessage = error?.message || String(error);
-      try {
-        queueOffline(table,"upsert",payload,user.id);
-        setNotice(`Cloud save pending: ${errorMessage}. Use Sync now when connected.`);
-      } catch (queueError) {
-        setNotice(`Cloud save failed: ${errorMessage}. Offline queue failed: ${queueError.message}`);
-      }
-    };
     if (!online) {
-      queueForRetry(new Error("No internet connection"));
-      return;
+      setNotice("Connect to the internet before saving HR records.");
+      return false;
     }
 
+    setBusy(true);
     try {
-      const {error} = await supabase.from(table).upsert(payload);
-      if (!error) return;
-      if (error.status && error.status < 500) {
-        setNotice(`Cloud rejected the save: ${error.message}`);
-        setCloudReload(value=>value+1);
-        return;
+      switch (table) {
+        case "employees":
+          await saveEmployeeMutation({employee:payload});
+          break;
+        case "attendance_records":
+          await saveAttendanceBatchMutation({records:Array.isArray(payload)?payload:[payload]});
+          break;
+        case "leave_records":
+          await saveLeaveMutation({leave:payload});
+          break;
+        case "employee_advances":
+          await saveAdvanceMutation({advance:payload});
+          break;
+        case "advance_repayments":
+          await saveAdvanceRecoveriesMutation({recoveries:Array.isArray(payload)?payload:[payload]});
+          break;
+        case "payroll_history":
+          await savePayrollHistoryMutation({record:payload});
+          break;
+        default:
+          throw new Error(`Unsupported HR record type: ${table}`);
       }
-      queueForRetry(error);
+      return true;
     } catch (error) {
-      queueForRetry(error);
+      setNotice(`Save failed: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
+    } finally {
+      setBusy(false);
     }
   }
   async function saveEmployee(e) {
@@ -348,14 +177,14 @@ export default function App() {
       first_name:f.get("first_name"),last_name:f.get("last_name"),phone:f.get("phone"),
       email:f.get("email"),department:f.get("department"),designation:f.get("designation"),
       date_of_joining:f.get("date_of_joining"),status:f.get("status"),
-      monthly_gross:Number(f.get("monthly_gross")||0),
-      ...(cloudEnabled ? {branch_id:cloudProfile?.branch_id} : {})
+      monthly_gross:Number(f.get("monthly_gross")||0)
     };
+    if (!await persist("employees",data)) return;
     setEmployees(old=>editing?old.map(x=>x.id===editing.id?data:x):[...old,data]);
-    persist("employees",data); setModal("");setEditing(null);
+    setModal("");setEditing(null);
     setNotice(editing?"Employee changes saved.":"Employee added.");
   }
-  function saveAttendance(entries,workDate,shift) {
+  async function saveAttendance(entries,workDate,shift) {
     const markedEmployees=employees.filter(employee=>entries[employee.id]?.[shift.status]);
     const records = markedEmployees.map(employee => {
       const existing = attendance.find(item=>item.employee_id===employee.id&&item.work_date===workDate);
@@ -375,21 +204,26 @@ export default function App() {
         notes:entry.notes||""
       };
     });
+    if (!await persist("attendance_records",records)) return;
     const updatedKeys=new Set(records.map(record=>`${record.employee_id}:${record.work_date}`));
     setAttendance(old=>[...old.filter(item=>!updatedKeys.has(`${item.employee_id}:${item.work_date}`)),...records]);
-    records.forEach(record=>persist("attendance_records",record));
     setDate(workDate);setModal("");setNotice(`${shift.label} attendance saved for ${records.length} employees.`);
   }
-  function saveLeave(e) {
+  async function saveLeave(e) {
     e.preventDefault(); const f = new FormData(e.currentTarget);
     const employee = employees.find(x=>x.id===f.get("employee_id"));
+    if (!employee) {
+      setNotice("Select a valid employee before recording leave.");
+      return;
+    }
     const data={id:createId(),employee_id:employee.id,employee_code:employee.employee_code,
       employee_name:`${employee.first_name} ${employee.last_name||""}`.trim(),leave_type:f.get("leave_type"),
       start_date:f.get("start_date"),end_date:f.get("end_date"),day_count:Number(f.get("day_count")),
       paid:f.get("paid")==="true",status:"pending",reason:f.get("reason")||""};
-    setLeaves(old=>[data,...old]);persist("leave_records",data);setModal("");setNotice("Leave request recorded.");
+    if (!await persist("leave_records",data)) return;
+    setLeaves(old=>[data,...old]);setModal("");setNotice("Leave request recorded.");
   }
-  function saveAdvance(e) {
+  async function saveAdvance(e) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     const employee = employees.find(item=>item.id===f.get("employee_id"));
@@ -403,12 +237,12 @@ export default function App() {
       employee_name:`${employee.first_name} ${employee.last_name||""}`.trim(),
       amount,issue_date:f.get("issue_date"),notes:f.get("notes")||""
     };
+    if (!await persist("employee_advances",data)) return;
     setAdvances(old=>[data,...old]);
-    persist("employee_advances",data);
     setModal("");
     setNotice(`Advance of ${money(amount)} recorded for ${data.employee_name}.`);
   }
-  function saveAdvanceRecoveries() {
+  async function saveAdvanceRecoveries() {
     const changed=[];
     for (const employee of payroll) {
       if (!Object.prototype.hasOwnProperty.call(recoveryDrafts,employee.id)) continue;
@@ -435,20 +269,31 @@ export default function App() {
       setNotice("There are no advance recovery changes to save.");
       return;
     }
+    if (!await persist("advance_repayments",changed)) return;
     setAdvanceRecoveries(old=>[
       ...old.filter(recovery=>!changed.some(item=>item.employee_id===recovery.employee_id&&item.payroll_month===recovery.payroll_month)),
       ...changed
     ]);
-    changed.forEach(recovery=>persist("advance_repayments",recovery));
     setRecoveryDrafts({});
     setNotice(`Advance recoveries for ${month} saved and included in the payroll preview.`);
   }
-  function updateLeave(id,status) {
+  async function updateLeave(id,status) {
     const item=leaves.find(x=>x.id===id);if(!item)return;
-    const updated={...item,status};setLeaves(old=>old.map(x=>x.id===id?updated:x));
-    persist("leave_records",updated);
+    if (!online) {
+      setNotice("Connect to the internet before updating leave status.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await updateLeaveStatusMutation({id,status});
+      setLeaves(old=>old.map(x=>x.id===id?{...x,status}:x));
+    } catch (error) {
+      setNotice(`Leave update failed: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      setBusy(false);
+    }
   }
-  function saveHistoricalPayroll(e) {
+  async function saveHistoricalPayroll(e) {
     e.preventDefault();
     const f=new FormData(e.currentTarget);
     const employee=employees.find(item=>item.id===f.get("employee_id"));
@@ -476,11 +321,11 @@ export default function App() {
       payroll_month:`${payrollMonth}-01`,...amounts,
       payment_date:f.get("payment_date")||null,notes:f.get("notes")||""
     };
+    if (!await persist("payroll_history",data)) return;
     setHistoricalPayroll(old=>editingHistory
       ?old.map(record=>record.id===editingHistory.id?data:record)
       :[data,...old]
     );
-    persist("payroll_history",data);
     setModal("");
     setEditingHistory(null);
     setNotice(`Past payroll for ${data.employee_name} (${payrollMonth}) saved as entered.`);
@@ -499,16 +344,11 @@ export default function App() {
     setMonth(value);
     setRecoveryDrafts({});
   }
-  if (cloudEnabled && !authReady) return <div className="loading">Loading HRMS…</div>;
-  if (cloudEnabled && !user) return <Login login={login} setLogin={setLogin} signIn={signIn} busy={busy} notice={notice} restaurant={restaurant}/>;
-  if (cloudEnabled && user && cloudLoading) return <div className="loading">Loading your branch data…</div>;
-  if (cloudEnabled && user && cloudLoadError) return <div className="loading" role="alert">
-    <div><h2>Could not load shared HR data</h2><p>{cloudLoadError}</p>
-      <button className="btn primary" onClick={()=>setCloudReload(value=>value+1)}>Try again</button>
-      <button className="btn secondary" onClick={signOut}>Sign out</button>
-    </div>
-  </div>;
-  if (cloudEnabled && user && cloudProfile?.role === "employee") return <div className="loading">
+  if (authLoading) return <div className="loading">Loading HRMS…</div>;
+  if (!isAuthenticated) return <Login restaurant={restaurant}/>;
+  if (workspace===undefined) return <div className="loading">Loading your branch data…</div>;
+  if (!workspace || workspace.status==="pending") return <AccountPending signOut={signOut}/>;
+  if (workspace.status === "employee") return <div className="loading">
     <div><h2>Employee access is not enabled yet</h2><p>Your login is not linked to an employee record. Ask your administrator to configure employee self-service before using this account.</p>
       <button className="btn secondary" onClick={signOut}>Sign out</button>
     </div>
@@ -517,13 +357,13 @@ export default function App() {
   return <div className="shell">
     <aside className={`sidebar ${mobileNav?"open":""}`}>
       <div className="brand"><div className="brand-mark">R</div><div><b>{restaurant.toUpperCase()}</b><small>PEOPLE MANAGEMENT</small></div><button className="mobile-close" onClick={()=>setMobileNav(false)}><X/></button></div>
-      <div className="branch"><span className="live-dot"/><div><b>{branchName||"Local preview"}</b><small>{cloudProfile?`${cloudProfile.role} access`:"Primary branch"}</small></div><ChevronDown size={15}/></div>
+      <div className="branch"><span className="live-dot"/><div><b>{branchName}</b><small>{cloudProfile?.role} access</small></div><ChevronDown size={15}/></div>
       <div className="nav-caption">WORKSPACE</div>
       {visibleMenu.map(([label,Icon])=><button key={label} className={`nav-item ${page===label?"active":""}`} onClick={()=>{setPage(label);setMobileNav(false);}}><Icon size={18}/>{label}</button>)}
-      <div className="side-bottom"><div className="connection"><span className={online?"online":"offline"}/>{online?"Internet connected":"Offline mode"}<small>{queuedChangeCount} queued changes</small></div>{cloudEnabled&&<><button className="nav-item" onClick={syncQueue} disabled={busy}><RefreshCw size={17}/>Sync now</button><button className="nav-item" onClick={signOut}><LogOut size={17}/>Sign out</button></>}<div className="profile"><div className="avatar">HR</div><div><b>{user?.email||"Local HR user"}</b><small>{cloudProfile?.role||"Local preview"}</small></div></div></div>
+      <div className="side-bottom"><div className="connection"><span className={online?"online":"offline"}/>{online?"Connected to Convex":"Offline — saving disabled"}<small>Live cloud data</small></div><button className="nav-item" onClick={signOut}><LogOut size={17}/>Sign out</button><div className="profile"><div className="avatar">HR</div><div><b>{cloudProfile?.full_name}</b><small>{cloudProfile?.role}</small></div></div></div>
     </aside>
     <main className="main">
-      <header className="topbar"><button className="menu-btn" onClick={()=>setMobileNav(true)}><Menu/></button><div className="breadcrumb">Workspace <span>/</span> <b>{page}</b></div><div className="top-right"><span className="mode"><span className={online?"online":"offline"}/>{cloudEnabled&&user?"Cloud account": "Local preview"}</span><button className="bell"><Bell size={18}/></button><div className="avatar">HR</div></div></header>
+      <header className="topbar"><button className="menu-btn" onClick={()=>setMobileNav(true)}><Menu/></button><div className="breadcrumb">Workspace <span>/</span> <b>{page}</b></div><div className="top-right"><span className="mode"><span className={online?"online":"offline"}/>{online?"Convex cloud":"Offline"}</span><button className="bell"><Bell size={18}/></button><div className="avatar">HR</div></div></header>
       <div className="content">
         <div className="page-head"><div><div className="eyebrow">RESTAURANT OPERATIONS / {page.toUpperCase()}</div><h1>{page==="Overview"?"Workforce overview":page}</h1><p>{page==="Overview"?"Manage your people, attendance and payroll in one place.":`Manage ${page.toLowerCase()} records and workflows.`}</p></div><div className="head-actions">{!isManager&&<button className="btn secondary" onClick={downloadExcel}><Download size={16}/> Excel export</button>}{page==="Employees"&&!isManager&&<button className="btn primary" onClick={()=>{setEditing(null);setModal("employee");}}><Plus size={16}/> Add employee</button>}{page==="Attendance"&&<button className="btn primary" onClick={()=>setModal("attendance")}><Plus size={16}/> Enter attendance</button>}{page==="Leave"&&<button className="btn primary" onClick={()=>setModal("leave")}><Plus size={16}/> Add leave</button>}{page==="Advances"&&<button className="btn primary" onClick={()=>setModal("advance")}><Plus size={16}/> Give advance</button>}</div></div>
         {notice&&<div className="notice"><AlertCircle size={16}/><span>{notice}</span><button onClick={()=>setNotice("")}>×</button></div>}
@@ -633,7 +473,52 @@ export default function App() {
   </div>;
 }
 
-function Login({login,setLogin,signIn,busy,notice,restaurant}){return <div className="login-page"><form className="login-card" onSubmit={signIn}><div className="brand-mark big">R</div><div className="eyebrow">RESTAURANT HRMS</div><h1>{restaurant}</h1><p>Sign in to your HR management workspace.</p>{notice&&<div className="warning">{notice}</div>}<label>Email address<input type="email" required value={login.email} onChange={e=>setLogin({...login,email:e.target.value})}/></label><label>Password<input type="password" required value={login.password} onChange={e=>setLogin({...login,password:e.target.value})}/></label><button className="btn primary full" disabled={busy}>{busy?"Signing in…":"Sign in"}</button><small>Authentication is provided by your configured Supabase project.</small></form></div>}
+function Login({restaurant}) {
+  const {signIn,pending:signingIn}=useSignInWithUsernamePassword(api.auth);
+  const {signUp,pending:signingUp}=useSignUpWithUsernamePassword(api.auth);
+  const [mode,setMode]=useState("sign-in");
+  const [email,setEmail]=useState("");
+  const [password,setPassword]=useState("");
+  const [notice,setNotice]=useState("");
+  const pending=signingIn||signingUp;
+
+  async function submit(e) {
+    e.preventDefault();
+    setNotice("");
+    try {
+      const result=mode==="sign-up"
+        ?await signUp({username:email.trim().toLowerCase(),password})
+        :await signIn({username:email.trim().toLowerCase(),password});
+      if (result.status==="complete") return;
+      const authError=result.userError;
+      if (authError.error==="USER_NOT_FOUND") setNotice("No account exists with that email.");
+      else if (authError.error==="USERNAME_TAKEN") setNotice("An account already uses that email.");
+      else if (authError.error==="INVALID_CREDENTIALS") setNotice("The email or password is incorrect.");
+      else if (authError.error==="PASSWORD_TOO_SHORT") setNotice(`Password must be at least ${authError.minimumLength} characters.`);
+      else if (authError.error==="PASSWORD_TOO_LONG") setNotice(`Password must be at most ${authError.maximumLength} characters.`);
+      else if (authError.error==="PASSWORD_TOO_COMMON") setNotice("Choose a less common password.");
+      else if (authError.error==="RATE_LIMITED") setNotice("Too many attempts. Wait a little and try again.");
+      else setNotice("Authentication failed. Check your details and try again.");
+    } catch (error) {
+      setNotice(`Authentication failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  return <div className="login-page"><form className="login-card" onSubmit={submit}>
+    <div className="brand-mark big">R</div><div className="eyebrow">RESTAURANT HRMS</div><h1>{restaurant}</h1>
+    <p>{mode==="sign-up"?"Create a Convex account. An administrator must assign your branch and role.":"Sign in to your HR management workspace."}</p>
+    {notice&&<div className="warning" role="alert">{notice}</div>}
+    <label>Email address<input type="email" autoComplete="username" required value={email} onChange={e=>setEmail(e.target.value)} disabled={pending}/></label>
+    <label>Password<input type="password" autoComplete={mode==="sign-up"?"new-password":"current-password"} required value={password} onChange={e=>setPassword(e.target.value)} disabled={pending}/></label>
+    <button className="btn primary full" disabled={pending}>{pending?"Please wait…":mode==="sign-up"?"Create account":"Sign in"}</button>
+    <button type="button" className="link-btn" disabled={pending} onClick={()=>{setMode(mode==="sign-up"?"sign-in":"sign-up");setNotice("");}}>
+      {mode==="sign-up"?"Already have an account? Sign in":"Need an account? Sign up"}
+    </button>
+  </form></div>;
+}
+function AccountPending({signOut}) {
+  return <div className="loading"><div><h2>Account awaiting setup</h2><p>Your account has no active branch and role yet. Ask the workspace owner to assign them in the Convex dashboard.</p><button className="btn secondary" onClick={signOut}>Sign out</button></div></div>;
+}
 function Stat({label,value,icon:Icon,foot}){return <div className="stat"><div className="stat-head"><span>{label}</span><i><Icon size={18}/></i></div><strong>{value}</strong><small>{foot}</small></div>}
 function shiftAttendanceStats(records,employeeCount,shift){
   const statusKey=`${shift}_status`;
