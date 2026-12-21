@@ -1,9 +1,0 @@
-{
-  "name": "Restaurant HRMS",
-  "short_name": "HRMS",
-  "start_url": "/",
-  "display": "standalone",
-  "background_color": "#11120f",
-  "theme_color": "#11120f",
-  "description": "Restaurant HR and payroll management"
-}
